@@ -1,0 +1,120 @@
+From: rysas <rysas@mail.naimad.dev>
+Subject: [PATCH] vulkan: Add dxvk.useKhronosLoader
+
+DXVK loads winevulkan.dll before vulkan-1.dll, so under Wine it never
+goes through the Khronos loader and Windows Vulkan layers such as
+ReShade are not loaded. With dxvk.useKhronosLoader, try vulkan-1.dll
+first. Off by default, so the order is unchanged unless it is set.
+---
+diff --git a/dxvk.conf b/dxvk.conf
+index bf65586a..45bdf14f 100644
+--- a/dxvk.conf
++++ b/dxvk.conf
+@@ -6,4 +6,14 @@
+ 
+ 
++# Load Vulkan through the Khronos loader (vulkan-1.dll) before winevulkan.dll.
++# Under Wine this lets Windows Vulkan layers such as ReShade load. Needs a
++# native vulkan-1.dll with the vulkan-1 DLL override set to native.
++#
++# Supported values:
++# - True/False
++
++# dxvk.useKhronosLoader = False
++
++
+ # Expose the HDR10 ColorSpace (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
+ # to the application by default.
+diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
+index fc646eb5..37cb5c03 100644
+--- a/src/dxvk/dxvk_instance.cpp
++++ b/src/dxvk/dxvk_instance.cpp
+@@ -105,5 +105,5 @@ namespace dxvk {
+     m_vkl = args.loaderProc
+       ? new vk::LibraryFn(args.loaderProc)
+-      : new vk::LibraryFn();
++      : new vk::LibraryFn(m_options.useKhronosLoader);
+ 
+     return m_vkl->getLoaderProc() != nullptr;
+diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
+index ed52368e..0c16af46 100644
+--- a/src/dxvk/dxvk_options.cpp
++++ b/src/dxvk/dxvk_options.cpp
+@@ -19,4 +19,5 @@ namespace dxvk {
+     trackPipelineLifetime = config.getOption<Tristate>("dxvk.trackPipelineLifetime",  Tristate::Auto);
+     useRawSsbo            = config.getOption<Tristate>("dxvk.useRawSsbo",             Tristate::Auto);
++    useKhronosLoader      = config.getOption<bool>    ("dxvk.useKhronosLoader",       false);
+     hud                   = config.getOption<std::string>("dxvk.hud", "");
+     tearFree              = config.getOption<Tristate>("dxvk.tearFree",               Tristate::Auto);
+diff --git a/src/dxvk/dxvk_options.h b/src/dxvk/dxvk_options.h
+index 994fa9ea..f3412e75 100644
+--- a/src/dxvk/dxvk_options.h
++++ b/src/dxvk/dxvk_options.h
+@@ -40,4 +40,7 @@ namespace dxvk {
+     Tristate useRawSsbo = Tristate::Auto;
+ 
++    /// Load Vulkan through vulkan-1.dll before winevulkan.dll
++    bool useKhronosLoader = false;
++
+     /// HUD elements
+     std::string hud;
+diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
+index a9d8ffb9..d4061029 100644
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -10,5 +10,12 @@
+ namespace dxvk::vk {
+ 
+-  static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
++  template<typename T>
++  static T loaderOrder(T names, bool useKhronosLoader) {
++    if (useKhronosLoader)
++      std::swap(names[0], names[1]);
++    return names;
++  }
++
++  static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary(bool useKhronosLoader) {
+     static const std::array dllNames = {
+ #ifdef _WIN32
+@@ -24,5 +31,5 @@ namespace dxvk::vk {
+     };
+ 
+-    for (auto dllName : dllNames) {
++    for (auto dllName : loaderOrder(dllNames, useKhronosLoader)) {
+       HMODULE library = LoadLibraryA(dllName);
+ 
+@@ -45,6 +52,6 @@ namespace dxvk::vk {
+   }
+ 
+-  LibraryLoader::LibraryLoader() {
+-    std::tie(m_library, m_getInstanceProcAddr) = loadVulkanLibrary();
++  LibraryLoader::LibraryLoader(bool useKhronosLoader) {
++    std::tie(m_library, m_getInstanceProcAddr) = loadVulkanLibrary(useKhronosLoader);
+   }
+ 
+@@ -88,5 +95,6 @@ namespace dxvk::vk {
+   
+   
+-  LibraryFn::LibraryFn() { }
++  LibraryFn::LibraryFn(bool useKhronosLoader)
++  : LibraryLoader(useKhronosLoader) { }
+   LibraryFn::LibraryFn(PFN_vkGetInstanceProcAddr loaderProc)
+   : LibraryLoader(loaderProc) { }
+diff --git a/src/vulkan/vulkan_loader.h b/src/vulkan/vulkan_loader.h
+index c24698c5..fb42cfe1 100644
+--- a/src/vulkan/vulkan_loader.h
++++ b/src/vulkan/vulkan_loader.h
+@@ -23,5 +23,5 @@ namespace dxvk::vk {
+    */
+   struct LibraryLoader : public RcObject {
+-    LibraryLoader();
++    LibraryLoader(bool useKhronosLoader = false);
+     LibraryLoader(PFN_vkGetInstanceProcAddr loaderProc);
+     ~LibraryLoader();
+@@ -78,5 +78,5 @@ namespace dxvk::vk {
+    */
+   struct LibraryFn : LibraryLoader {
+-    LibraryFn();
++    LibraryFn(bool useKhronosLoader = false);
+     LibraryFn(PFN_vkGetInstanceProcAddr loaderProc);
+     ~LibraryFn();

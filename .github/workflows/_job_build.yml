@@ -1,0 +1,54 @@
+name: _job_build
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  dxvk:
+    name: Build ${{ inputs.name || github.ref_name }}
+    runs-on: ubuntu-latest
+    container: archlinux/archlinux:base-devel
+    steps:
+      - name: Prepare container
+        run: |
+          pacman -Syu --needed --noconfirm git meson mingw-w64-gcc glslang
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      - name: Name
+        id: name
+        env:
+          NAME: ${{ inputs.name }}
+        run: echo "name=$(./build.sh name)" >> "$GITHUB_OUTPUT"
+
+      - name: Patch
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+        run: ./build.sh prepare
+
+      - name: Make ${{ steps.name.outputs.name }}
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+        run: ./build.sh build
+
+      - name: Upload artifact ${{ steps.name.outputs.name }}.tar.gz
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.name.outputs.name }}.tar.gz
+          path: ./out/${{ steps.name.outputs.name }}.tar.gz
+
+      - name: Upload artifact ${{ steps.name.outputs.name }}.sha512sum
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ steps.name.outputs.name }}.sha512sum
+          path: ./out/${{ steps.name.outputs.name }}.sha512sum
