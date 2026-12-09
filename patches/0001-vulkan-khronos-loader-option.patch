@@ -3,19 +3,23 @@ Subject: [PATCH] vulkan: Add dxvk.useKhronosLoader
 
 DXVK loads winevulkan.dll before vulkan-1.dll, so under Wine it never
 goes through the Khronos loader and Windows Vulkan layers such as
-ReShade are not loaded. With dxvk.useKhronosLoader, try vulkan-1.dll
-first. Off by default, so the order is unchanged unless it is set.
+ReShade are not loaded. With dxvk.useKhronosLoader, D3D8 and D3D9 try
+vulkan-1.dll first. DXGI keeps winevulkan.dll, because the Khronos
+loader calls into DXGI to sort adapters and would load itself again.
+Off by default.
 ---
 diff --git a/dxvk.conf b/dxvk.conf
-index bf65586a..45bdf14f 100644
+index bf65586a..03500d2e 100644
 --- a/dxvk.conf
 +++ b/dxvk.conf
-@@ -6,4 +6,14 @@
+@@ -6,4 +6,16 @@
  
  
-+# Load Vulkan through the Khronos loader (vulkan-1.dll) before winevulkan.dll.
-+# Under Wine this lets Windows Vulkan layers such as ReShade load. Needs a
-+# native vulkan-1.dll with the vulkan-1 DLL override set to native.
++# Load Vulkan through the Khronos loader (vulkan-1.dll) before winevulkan.dll
++# for D3D8 and D3D9. Under Wine this lets Windows Vulkan layers such as ReShade
++# load. Needs a native vulkan-1.dll with the vulkan-1 DLL override set to
++# native. DXGI keeps using winevulkan.dll, since the Khronos loader calls into
++# DXGI to sort adapters.
 +#
 +# Supported values:
 +# - True/False
@@ -26,16 +30,39 @@ index bf65586a..45bdf14f 100644
  # Expose the HDR10 ColorSpace (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
  # to the application by default.
 diff --git a/src/dxvk/dxvk_instance.cpp b/src/dxvk/dxvk_instance.cpp
-index fc646eb5..37cb5c03 100644
+index fc646eb5..736c1116 100644
 --- a/src/dxvk/dxvk_instance.cpp
 +++ b/src/dxvk/dxvk_instance.cpp
-@@ -105,5 +105,5 @@ namespace dxvk {
+@@ -37,5 +37,5 @@ namespace dxvk {
+ 
+     // Load Vulkan library
+-    if (!initVulkanLoader(args))
++    if (!initVulkanLoader(args, flags))
+       throw DxvkError("Failed to load vulkan-1 library.");
+ 
+@@ -102,8 +102,8 @@ namespace dxvk {
+   
+   
+-  bool DxvkInstance::initVulkanLoader(const DxvkInstanceImportInfo& args) {
++  bool DxvkInstance::initVulkanLoader(const DxvkInstanceImportInfo& args, DxvkInstanceFlags flags) {
      m_vkl = args.loaderProc
        ? new vk::LibraryFn(args.loaderProc)
 -      : new vk::LibraryFn();
-+      : new vk::LibraryFn(m_options.useKhronosLoader);
++      : new vk::LibraryFn(m_options.useKhronosLoader && flags.test(DxvkInstanceFlag::ClientApiIsD3D9));
  
      return m_vkl->getLoaderProc() != nullptr;
+diff --git a/src/dxvk/dxvk_instance.h b/src/dxvk/dxvk_instance.h
+index 37d7d2d6..b678b43f 100644
+--- a/src/dxvk/dxvk_instance.h
++++ b/src/dxvk/dxvk_instance.h
+@@ -212,5 +212,6 @@ namespace dxvk {
+ 
+     bool initVulkanLoader(
+-      const DxvkInstanceImportInfo& args);
++      const DxvkInstanceImportInfo& args,
++            DxvkInstanceFlags       flags);
+ 
+     bool initVulkanInstance(
 diff --git a/src/dxvk/dxvk_options.cpp b/src/dxvk/dxvk_options.cpp
 index ed52368e..0c16af46 100644
 --- a/src/dxvk/dxvk_options.cpp
@@ -47,13 +74,13 @@ index ed52368e..0c16af46 100644
      hud                   = config.getOption<std::string>("dxvk.hud", "");
      tearFree              = config.getOption<Tristate>("dxvk.tearFree",               Tristate::Auto);
 diff --git a/src/dxvk/dxvk_options.h b/src/dxvk/dxvk_options.h
-index 994fa9ea..f3412e75 100644
+index 994fa9ea..31533527 100644
 --- a/src/dxvk/dxvk_options.h
 +++ b/src/dxvk/dxvk_options.h
 @@ -40,4 +40,7 @@ namespace dxvk {
      Tristate useRawSsbo = Tristate::Auto;
  
-+    /// Load Vulkan through vulkan-1.dll before winevulkan.dll
++    /// Load Vulkan through vulkan-1.dll before winevulkan.dll for D3D8 and D3D9
 +    bool useKhronosLoader = false;
 +
      /// HUD elements

@@ -1,0 +1,45 @@
+From: rysas <rysas@mail.naimad.dev>
+Subject: [PATCH] dxvk: Lock the device queues around swapchain create and destroy
+
+Vulkan layers can use the device queues inside vkCreateSwapchainKHR and
+vkDestroySwapchainKHR. ReShade waits for the queue to go idle and submits
+its own command buffers there without holding any lock DXVK knows about,
+while DXVK's submission thread keeps submitting to the same queue. That
+breaks VkQueue external synchronization, and on winevulkan with NVIDIA
+the queue sometimes never goes idle again, freezing the game on a window
+resize or fullscreen switch.
+
+Hold the submission lock around both calls so the submission thread is
+parked while a layer touches the queues.
+---
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index efb0e410..9845b664 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -922,7 +922,12 @@ namespace dxvk {
+     if (m_timingMode.presentStage)
+       Logger::info(str::format("Presenter: Using present stage ", VkPresentStageFlagBitsEXT(m_timingMode.presentStage)));
+ 
+-    if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain))) {
++    // Layers such as ReShade may use the device queues inside these calls
++    m_device->lockSubmission();
++    status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(), &swapInfo, nullptr, &m_swapchain);
++    m_device->unlockSubmission();
++
++    if (status) {
+       Logger::err(str::format("Presenter: Failed to create Vulkan swapchain: ", status));
+       return status;
+     }
+@@ -2042,8 +2047,11 @@ namespace dxvk {
+     }
+ 
+     // The conditional is here because some third party layers don't properly handle null swapchains
+-    if (m_swapchain)
++    if (m_swapchain) {
++      m_device->lockSubmission();
+       m_vkd->vkDestroySwapchainKHR(m_vkd->device(), m_swapchain, nullptr);
++      m_device->unlockSubmission();
++    }
+ 
+     m_images.clear();
+     m_semaphores.clear();
